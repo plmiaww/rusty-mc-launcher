@@ -27,7 +27,7 @@ Nowoczesny, cross-platform launcher do Minecrafta napisany w języku Rust z graf
 
 ```bash
 # Sklonuj repozytorium
-git clone https://github.com/plmiaww/rusty-launcher.git
+git clone github.com/plmiaww/rusty-mc-launcher
 cd rusty-launcher
 
 # Skompiluj w trybie release
