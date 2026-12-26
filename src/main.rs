@@ -2,7 +2,7 @@ use eframe::egui;
 use rusty_launcher::{
     config::Config,
     launcher::{Loader, ProgressReporter},
-    mojang::{build_command, ensure_installed, load_client_json, LaunchOptions},
+    mojang::{build_command, ensure_installed, fetch_manifest, load_client_json, LaunchOptions, ManifestVersion},
     util::{offline_uuid, validate_username},
     Result,
 };
@@ -13,8 +13,9 @@ use tokio::sync::Mutex;
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([980.0, 660.0])
-            .with_min_inner_size([860.0, 540.0]),
+            .with_inner_size([1100.0, 720.0])
+            .with_min_inner_size([900.0, 600.0])
+            .with_icon(load_icon()),
         ..Default::default()
     };
     eframe::run_native(
@@ -24,6 +25,30 @@ fn main() -> eframe::Result {
     )
 }
 
+fn load_icon() -> eframe::egui::IconData {
+    let mut pixels = Vec::new();
+    for _ in 0..32 * 32 {
+        pixels.extend_from_slice(&[0x2d, 0x2d, 0x2d, 0xff]);
+    }
+    for y in 10..22 {
+        for x in 11..21 {
+            if x == 11 || x == 20 || (y == 10 && x > 11 && x < 20) || (y == 16 && x > 11 && x < 20) {
+                let idx = (y * 32 + x) * 4;
+                if idx + 3 < pixels.len() {
+                    pixels[idx] = 0x00;
+                    pixels[idx + 1] = 0xaa;
+                    pixels[idx + 2] = 0xff;
+                    pixels[idx + 3] = 0xff;
+                }
+            }
+        }
+    }
+    eframe::egui::IconData {
+        rgba: pixels,
+        width: 32,
+        height: 32,
+    }
+}
 struct LauncherApp {
     config: Config,
     game_dir: PathBuf,
@@ -33,11 +58,14 @@ struct LauncherApp {
     installing: bool,
     version_list: Vec<String>,
     selected_version_idx: usize,
+    available_versions: Vec<ManifestVersion>,
+    fetching_versions: bool,
     loader: Loader,
     ram_gb: u32,
     java_path: String,
     show_only_installed: bool,
     task: Option<tokio::task::JoinHandle<Result<()>>>,
+    versions_task: Option<tokio::task::JoinHandle<Result<Vec<ManifestVersion>>>>,
 }
 
 impl LauncherApp {
@@ -67,20 +95,29 @@ impl LauncherApp {
             .position(|v| v == &config.version)
             .unwrap_or(0);
 
+        let versions_task = Some(tokio::spawn(async move {
+            let downloader = rusty_launcher::download::Downloader::new()?;
+            let versions = fetch_manifest(&downloader).await?;
+            Ok(versions)
+        }));
+
         Self {
             config: config.clone(),
             game_dir,
             progress: Arc::new(Mutex::new(ProgressReporter::new())),
             logs: Vec::new(),
-            status: "Gotowy".to_string(),
+            status: "Pobieranie listy wersji...".to_string(),
             installing: false,
             version_list,
             selected_version_idx,
+            available_versions: Vec::new(),
+            fetching_versions: true,
             loader,
             ram_gb: config.ram_gb,
             java_path: "java".to_string(),
             show_only_installed: config.only_installed,
             task: None,
+            versions_task,
         }
     }
 
@@ -94,7 +131,53 @@ impl LauncherApp {
     fn save_config(&self) {
         let _ = self.config.save(&PathBuf::from("config.json"));
     }
-    fn start_install_and_launch(&mut self, _ctx: egui::Context) {
+
+    fn check_versions_task(&mut self) {
+        if let Some(task) = self.versions_task.take() {
+            if task.is_finished() {
+                match futures::executor::block_on(task) {
+                    Ok(versions_result) => match versions_result {
+                        Ok(versions) => {
+                            self.available_versions = versions;
+                            self.version_list = self
+                                .available_versions
+                                .iter()
+                                .filter(|v| v.kind == "release")
+                                .map(|v| v.id.clone())
+                                .collect();
+                            if self.version_list.is_empty() {
+                                self.version_list = vec!["1.21.4".to_string()];
+                            }
+                            let idx = self
+                                .version_list
+                                .iter()
+                                .position(|v| v == &self.config.version)
+                                .unwrap_or(0);
+                            self.selected_version_idx = idx;
+                            self.status = "Gotowy".to_string();
+                            self.log(format!(
+                                "Pobrano {} wersji z Mojang API",
+                                self.version_list.len()
+                            ));
+                        }
+                        Err(e) => {
+                            self.log(format!("Błąd pobierania wersji: {e}"));
+                            self.status = "Błąd pobierania wersji".to_string();
+                        }
+                    },
+                    Err(e) => {
+                        self.log(format!("Błąd wątku wersji: {e}"));
+                        self.status = "Błąd pobierania wersji".to_string();
+                    }
+                }
+                self.fetching_versions = false;
+            } else {
+                self.versions_task = Some(task);
+            }
+        }
+    }
+
+    fn start_install_and_launch(&mut self) {
         if self.installing {
             return;
         }
@@ -122,8 +205,7 @@ impl LauncherApp {
             let rep = ProgressReporter::new();
             rep.status("Pobieranie JSON wersji...");
 
-            let json =
-                load_client_json(&downloader, &game_dir, &version, &rep).await?;
+            let json = load_client_json(&downloader, &game_dir, &version, &rep).await?;
 
             rep.status("Instalowanie wersji...");
             ensure_installed(&downloader, &game_dir, &json, &rep).await?;
@@ -171,6 +253,8 @@ impl LauncherApp {
 
 impl eframe::App for LauncherApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.check_versions_task();
+
         if let Some(task) = self.task.take() {
             if task.is_finished() {
                 let _result = futures::executor::block_on(task);
@@ -195,61 +279,69 @@ impl eframe::App for LauncherApp {
         }
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Rusty Launcher");
+            ui.vertical_centered(|ui| {
+                ui.heading(egui::RichText::new("Rusty Launcher").size(24.0).strong());
+                ui.add_space(8.0);
+            });
+
             ui.separator();
 
             ui.horizontal(|ui| {
-                ui.label("Nick gracza:");
+                ui.label(egui::RichText::new("Nick gracza:").strong());
                 ui.text_edit_singleline(&mut self.config.username);
             });
             if self.config.username.is_empty()
                 || self.config.username.contains(char::is_whitespace)
             {
-                ui.colored_label(egui::Color32::RED, "Nieprawidłowy nick");
+                ui.colored_label(egui::Color32::RED, "Nieprawidłowy nick (bez spacji)");
             }
 
-            ui.separator();
+            ui.add_space(8.0);
 
             ui.horizontal(|ui| {
-                ui.label("Loader:");
-                egui::ComboBox::from_label("")
+                ui.label(egui::RichText::new("Loader:").strong());
+                egui::ComboBox::from_id_salt("loader_select")
                     .selected_text(format!("{:?}", self.loader))
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.loader, Loader::Vanilla, "Vanilla");
                         ui.selectable_value(&mut self.loader, Loader::Fabric, "Fabric");
                         ui.selectable_value(&mut self.loader, Loader::Forge, "Forge");
                     });
+                ui.add_space(16.0);
+                ui.label(egui::RichText::new("Wersja:").strong());
+                if self.fetching_versions {
+                    ui.label("Pobieranie...");
+                } else {
+                    egui::ComboBox::from_id_salt("version_select")
+                        .selected_text(&self.version_list[self.selected_version_idx])
+                        .show_ui(ui, |ui| {
+                            for (i, v) in self.version_list.iter().enumerate() {
+                                ui.selectable_value(&mut self.selected_version_idx, i, v);
+                            }
+                        });
+                }
             });
 
-            ui.horizontal(|ui| {
-                ui.label("Wersja:");
-                egui::ComboBox::from_label("")
-                    .selected_text(&self.version_list[self.selected_version_idx])
-                    .show_ui(ui, |ui| {
-                        for (i, v) in self.version_list.iter().enumerate() {
-                            ui.selectable_value(&mut self.selected_version_idx, i, v);
-                        }
-                    });
-            });
-
-            ui.checkbox(
-                &mut self.show_only_installed,
-                "Tylko zainstalowane lokalnie",
-            );
-
-            ui.separator();
+            ui.add_space(8.0);
 
             ui.horizontal(|ui| {
-                ui.label("RAM (GB):");
+                ui.label(egui::RichText::new("RAM (GB):").strong());
                 ui.add(egui::Slider::new(&mut self.ram_gb, 1..=12));
-            });
-
-            ui.horizontal(|ui| {
-                ui.label("Java:");
+                ui.add_space(16.0);
+                ui.label(egui::RichText::new("Java:").strong());
                 ui.text_edit_singleline(&mut self.java_path);
             });
 
-            ui.separator();
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut self.show_only_installed,
+                    "Tylko zainstalowane lokalnie",
+                );
+            });
+
+            ui.add_space(12.0);
 
             ui.horizontal(|ui| {
                 let btn_label = if self.installing {
@@ -258,8 +350,9 @@ impl eframe::App for LauncherApp {
                     "Graj"
                 };
                 if ui.add_enabled(!self.installing, egui::Button::new(btn_label)).clicked() {
-                    self.start_install_and_launch(ctx.clone());
+                    self.start_install_and_launch();
                 }
+                ui.add_space(8.0);
                 if ui.button("Otwórz folder gry").clicked() {
                     if let Err(e) = open::that(&self.game_dir) {
                         self.log(format!("Błąd otwierania folderu: {e}"));
@@ -267,7 +360,9 @@ impl eframe::App for LauncherApp {
                 }
             });
 
+            ui.add_space(12.0);
             ui.separator();
+            ui.add_space(8.0);
 
             ui.label(&self.status);
             {
@@ -283,9 +378,11 @@ impl eframe::App for LauncherApp {
                 }
             }
 
+            ui.add_space(12.0);
             ui.separator();
+            ui.add_space(8.0);
 
-            ui.label("Logi:");
+            ui.label(egui::RichText::new("Logi:").strong());
             egui::ScrollArea::vertical()
                 .max_height(200.0)
                 .show(ui, |ui| {

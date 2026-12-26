@@ -2,7 +2,7 @@
 name = "rusty_launcher"
 version = "1.0.0"
 edition = "2021"
-description = "Nowoczesny, cross-platform launcher Minecrafta napisany w Rust"
+description = "Nowoczesny launcher do Minecrafta w Rust z egui GUI, obsługujący Vanilla, Fabric i Forge. Pobieranie wersji z Mojang API, tryb offline, konfiguracja RAM i zapis ustawień."
 license = "MIT"
 
 [lib]
