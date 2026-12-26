@@ -1,4 +1,4 @@
-use eframe::egui;
+﻿use eframe::egui;
 use rusty_launcher::{
     config::Config,
     launcher::{Loader, ProgressReporter},
@@ -9,6 +9,7 @@ use rusty_launcher::{
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+use tokio::runtime::Runtime;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -49,6 +50,9 @@ fn load_icon() -> eframe::egui::IconData {
         height: 32,
     }
 }
+
+
+
 struct LauncherApp {
     config: Config,
     game_dir: PathBuf,
@@ -64,12 +68,14 @@ struct LauncherApp {
     ram_gb: u32,
     java_path: String,
     show_only_installed: bool,
+    runtime: Arc<Runtime>,
     task: Option<tokio::task::JoinHandle<Result<()>>>,
     versions_task: Option<tokio::task::JoinHandle<Result<Vec<ManifestVersion>>>>,
 }
 
 impl LauncherApp {
     fn new() -> Self {
+        let runtime = Arc::new(Runtime::new().expect("Cannot create Tokio runtime"));
         let config_path = PathBuf::from("config.json");
         let config = Config::load(&config_path);
         let game_dir = PathBuf::from("minecraft_data");
@@ -95,7 +101,7 @@ impl LauncherApp {
             .position(|v| v == &config.version)
             .unwrap_or(0);
 
-        let versions_task = Some(tokio::spawn(async move {
+        let versions_task = Some(runtime.spawn(async move {
             let downloader = rusty_launcher::download::Downloader::new()?;
             let versions = fetch_manifest(&downloader).await?;
             Ok(versions)
@@ -116,6 +122,7 @@ impl LauncherApp {
             ram_gb: config.ram_gb,
             java_path: "java".to_string(),
             show_only_installed: config.only_installed,
+            runtime,
             task: None,
             versions_task,
         }
@@ -135,7 +142,7 @@ impl LauncherApp {
     fn check_versions_task(&mut self) {
         if let Some(task) = self.versions_task.take() {
             if task.is_finished() {
-                match futures::executor::block_on(task) {
+                match self.runtime.block_on(task) {
                     Ok(versions_result) => match versions_result {
                         Ok(versions) => {
                             self.available_versions = versions;
@@ -161,13 +168,13 @@ impl LauncherApp {
                             ));
                         }
                         Err(e) => {
-                            self.log(format!("Błąd pobierania wersji: {e}"));
-                            self.status = "Błąd pobierania wersji".to_string();
+                            self.log(format!("BĹ‚Ä…d pobierania wersji: {e}"));
+                            self.status = "BĹ‚Ä…d pobierania wersji".to_string();
                         }
                     },
                     Err(e) => {
-                        self.log(format!("Błąd wątku wersji: {e}"));
-                        self.status = "Błąd pobierania wersji".to_string();
+                        self.log(format!("BĹ‚Ä…d wÄ…tku wersji: {e}"));
+                        self.status = "BĹ‚Ä…d pobierania wersji".to_string();
                     }
                 }
                 self.fetching_versions = false;
@@ -175,15 +182,17 @@ impl LauncherApp {
                 self.versions_task = Some(task);
             }
         }
-    }
+}
+}
 
+impl LauncherApp {
     fn start_install_and_launch(&mut self) {
         if self.installing {
             return;
         }
         if let Err(e) = validate_username(&self.config.username) {
-            self.log(format!("Błąd walidacji nicku: {e}"));
-            self.status = format!("Błąd: {e}");
+            self.log(format!("BĹ‚Ä…d walidacji nicku: {e}"));
+            self.status = format!("BĹ‚Ä…d: {e}");
             return;
         }
 
@@ -192,6 +201,8 @@ impl LauncherApp {
         let ram_gb = self.ram_gb;
         let java_path = self.java_path.clone();
         let game_dir = self.game_dir.clone();
+        let runtime_inner = Arc::clone(&self.runtime);
+        let rt_for_async = Arc::clone(&self.runtime);
 
         self.installing = true;
         self.status = "Rozpoczynanie instalacji...".to_string();
@@ -200,7 +211,7 @@ impl LauncherApp {
             self.loader
         ));
 
-        let task = tokio::spawn(async move {
+        let task = runtime_inner.spawn(async move {
             let downloader = rusty_launcher::download::Downloader::new()?;
             let rep = ProgressReporter::new();
             rep.status("Pobieranie JSON wersji...");
@@ -225,6 +236,8 @@ impl LauncherApp {
             };
             let command = build_command(&json, &options)?;
 
+
+
             let mut child = tokio::process::Command::new(&options.java_path)
                 .args(&command[1..])
                 .stdout(std::process::Stdio::piped())
@@ -234,7 +247,8 @@ impl LauncherApp {
 
             if let Some(stdout) = child.stdout.take() {
                 let _rep2 = rep.clone();
-                tokio::spawn(async move {
+                let rt = Arc::clone(&rt_for_async);
+                rt.spawn(async move {
                     use tokio::io::AsyncBufReadExt;
                     let reader = tokio::io::BufReader::new(stdout);
                     let mut lines = reader.lines();
@@ -248,8 +262,15 @@ impl LauncherApp {
         });
 
         self.task = Some(task);
+
     }
 }
+
+
+
+
+
+
 
 impl eframe::App for LauncherApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -257,19 +278,18 @@ impl eframe::App for LauncherApp {
 
         if let Some(task) = self.task.take() {
             if task.is_finished() {
-                let _result = futures::executor::block_on(task);
-                match _result {
+                match self.runtime.block_on(task) {
                     Ok(Ok(())) => {
-                        self.status = "Gra została zamknięta".to_string();
-                        self.log("Gra zakończona".to_string());
+                        self.status = "Gra zostaĹ‚a zamkniÄ™ta".to_string();
+                        self.log("Gra zakoĹ„czona".to_string());
                     }
                     Ok(Err(e)) => {
-                        self.status = format!("Błąd: {e}");
-                        self.log(format!("Błąd: {e}"));
+                        self.status = format!("BĹ‚Ä…d: {e}");
+                        self.log(format!("BĹ‚Ä…d: {e}"));
                     }
                     Err(e) => {
-                        self.status = format!("Błąd wątku: {e}");
-                        self.log(format!("Błąd wątku: {e}"));
+                        self.status = format!("BĹ‚Ä…d wÄ…tku: {e}");
+                        self.log(format!("BĹ‚Ä…d wÄ…tku: {e}"));
                     }
                 }
                 self.installing = false;
@@ -293,7 +313,7 @@ impl eframe::App for LauncherApp {
             if self.config.username.is_empty()
                 || self.config.username.contains(char::is_whitespace)
             {
-                ui.colored_label(egui::Color32::RED, "Nieprawidłowy nick (bez spacji)");
+                ui.colored_label(egui::Color32::RED, "NieprawidĹ‚owy nick (bez spacji)");
             }
 
             ui.add_space(8.0);
@@ -353,9 +373,9 @@ impl eframe::App for LauncherApp {
                     self.start_install_and_launch();
                 }
                 ui.add_space(8.0);
-                if ui.button("Otwórz folder gry").clicked() {
+                if ui.button("OtwĂłrz folder gry").clicked() {
                     if let Err(e) = open::that(&self.game_dir) {
-                        self.log(format!("Błąd otwierania folderu: {e}"));
+                        self.log(format!("BĹ‚Ä…d otwierania folderu: {e}"));
                     }
                 }
             });
@@ -401,3 +421,34 @@ impl eframe::App for LauncherApp {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
