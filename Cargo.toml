@@ -2,7 +2,7 @@
 name = "rusty_launcher"
 version = "1.0.0"
 edition = "2021"
-description = "Nowoczesny launcher do Minecrafta w Rust z egui GUI, obsługujący Vanilla, Fabric i Forge. Pobieranie wersji z Mojang API, tryb offline, konfiguracja RAM i zapis ustawień."
+description = "Modern Minecraft launcher in Rust with egui GUI, supporting Vanilla, Fabric and Forge. Version downloading from Mojang API, offline mode, RAM configuration and settings persistence."
 license = "MIT"
 
 [lib]
@@ -26,6 +26,9 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 anyhow = "1"
 thiserror = "2"
 open = "5"
+dunce = "1.0"
+rfd = "0.13"
+chrono = "0.4"
 
 [profile.release]
 lto = true

@@ -14,6 +14,7 @@ pub struct Config {
     pub loader: String,
     pub version: String,
     pub only_installed: bool,
+    pub java_path: String,
 }
 
 impl Default for Config {
@@ -24,6 +25,7 @@ impl Default for Config {
             loader: "Vanilla".to_string(),
             version: "1.21.4".to_string(),
             only_installed: false,
+            java_path: String::new(),
         }
     }
 }

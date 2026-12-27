@@ -2,78 +2,83 @@
 
 [![Rust](https://img.shields.io/badge/rust-1.82+-orange.svg)](https://rust-lang.org)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![CI](https://github.com/plmiaww/rusty-launcher/actions/workflows/ci.yml/badge.svg)](https://github.com/plmiaww/rusty-launcher/actions/workflows/ci.yml)
+[![CI](https://github.com/plmiaww/rusty-mc-launcher/actions/workflows/ci.yml/badge.svg)](https://github.com/plmiaww/rusty-mc-launcher/actions/workflows/ci.yml)
 
-Nowoczesny, cross-platform launcher do Minecrafta napisany w języku Rust z graficznym interfejsem opartym na egui/eframe.
+Modern Minecraft launcher written in Rust with a graphical interface based on egui/eframe, featuring a Polyfrost-inspired dark theme.
 
-## Funkcje
+## Features
 
-- **Wiele loaderów:** Vanilla, Fabric i Forge
-- **Dedykowany katalog gry:** Wszystkie pliki (wersje, biblioteki, assety) w `./minecraft_data`
-- **Tryb offline:** Generowanie stabilnego UUID na podstawie nicku gracza
-- **Konfigurowalny RAM:** Suwak od 1 do 12 GB
-- **Pasek postępu:** Rzeczywisty postęp pobierania bibliotek i assetów
-- **Panel logów:** Podgląd stdout/stderr z procesu gry w czasie rzeczywistym
-- **Zapis konfiguracji:** Nick, RAM, loader, wersja w `config.json`
-- **Otwórz folder gry:** Szybki dostęp do katalogu z plikami Minecrafta
+- **Multiple loaders:** Vanilla, Fabric and Forge
+- **Dedicated game directory:** All files (versions, libraries, assets) in `./minecraft_data`
+- **Offline mode:** Stable UUID generation based on player username
+- **Configurable RAM:** Slider from 1 to 12 GB
+- **Progress bar:** Real-time download progress for libraries and assets
+- **Log panel:** View game stdout/stderr in real time
+- **Settings persistence:** Username, RAM, loader, version, Java path saved in `config.json`
+- **Open game directory:** Quick access to Minecraft files
+- **Java auto-detection:** Automatically finds Java on your system
+- **Version list:** Fetches available versions from Mojang API
 
-## Wymagania
+## Requirements
 
-- Rust (stable) i Cargo
-- Java (zainstalowana w systemie lub pobierana automatycznie)
-- Połączenie internetowe (do pobierania plików gry)
+- Rust (stable) and Cargo
+- Java (installed on system or auto-detected)
+- Internet connection (for downloading game files)
 
-## Instalacja i budowanie
+## Installation and Building
 
 ```bash
-# Sklonuj repozytorium
-git clone https://github.com/plmiaww/rusty-launcher.git
-cd rusty-launcher
+# Clone the repository
+git clone https://github.com/plmiaww/rusty-mc-launcher.git
+cd rusty-mc-launcher
 
-# Skompiluj w trybie release
+# Build in release mode
 cargo build --release
 
-# Uruchom
+# Run
 ./target/release/rusty_launcher
 ```
 
-## Użycie
+## Usage
 
-1. Uruchom `rusty_launcher`
-2. Wpisz nick gracza (wymagany, bez spacji)
-3. Wybierz loader (Vanilla, Fabric, Forge)
-4. Wybierz wersję Minecrafta
-5. Ustaw ilość RAM (GB)
-6. Kliknij **Graj** — jeśli wersja nie jest zainstalowana, zostanie pobrana przed uruchomieniem
+1. Run `rusty_launcher`
+2. Enter your player name (required, no spaces)
+3. Select loader (Vanilla, Fabric, Forge)
+4. Select Minecraft version
+5. Set RAM amount (GB)
+6. Click **PLAY** — if the version isn't installed, it will be downloaded first
 
-## Technologie
+## Technologies
 
-- **Rust** — język programowania
-- **egui / eframe** — graficzny interfejs użytkownika
-- **tokio** — asynchroniczność
-- **reqwest** — klient HTTP
-- **serde / serde_json** — obsługa JSON
-- **zip** — rozpakowywanie natywów
-- **sha1 / md5** — weryfikacja plików i UUID offline
+- **Rust** — programming language
+- **egui / eframe** — graphical user interface
+- **tokio** — asynchronous runtime
+- **reqwest** — HTTP client
+- **serde / serde_json** — JSON handling
+- **zip** — native extraction
+- **sha1 / md5** — file verification and offline UUID
+- **dunce** — path canonicalization
+- **rfd** — file dialogs
+- **chrono** — timestamps
 
-## Struktura projektu
+## Project Structure
 
 ```
 src/
-  main.rs       — GUI (egui) i punkt wejścia
-  lib.rs        — definicja modułów biblioteki
-  config.rs     — konfiguracja użytkownika (config.json)
-  download.rs   — pobieranie plików z weryfikacją SHA-1
-  error.rs      — typy błędów aplikacji
-  events.rs     — zdarzenia z wątków w tle do UI
-  java.rs       — wykrywanie Javy
-  launcher.rs   — typy loaderów i reporter postępu
-  modloader.rs  — instalacja loaderów (Fabric/Forge)
-  modrinth.rs   — integracja z API Modrinth
-  mojang.rs     — manifeście Mojang, client json, komenda uruchomieniowa
-  util.rs       — UUID offline, walidacja nicku, ścieżki Maven
+  main.rs       — GUI (egui) and entry point
+  lib.rs        — library module definitions
+  config.rs     — user configuration (config.json)
+  download.rs   — file downloading with SHA-1 verification
+  error.rs      — application error types
+  events.rs     — background task events
+  java.rs       — Java detection
+  launcher.rs   — loader types and progress reporter
+  modloader.rs  — mod loader installation (Fabric/Forge)
+  modrinth.rs   — Modrinth API integration
+  mojang.rs     — Mojang manifest, client JSON, launch command
+  util.rs       — offline UUID, username validation, Maven paths
 ```
 
-## Licencja
+## License
 
-MIT — patrz plik [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).
