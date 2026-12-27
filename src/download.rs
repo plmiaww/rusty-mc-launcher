@@ -68,6 +68,8 @@ impl Downloader {
 
     /// Downloads `url` into `dest` (with SHA-1 verification when `sha1` is given).
     /// Skips the download when the file already exists and matches.
+    /// Tries fallback mirrors when the primary URL fails (e.g. old libraries
+    /// no longer hosted on libraries.minecraft.net).
     pub async fn download_file(
         &self,
         url: &str,
@@ -81,29 +83,39 @@ impl Downloader {
         if file_matches(dest, sha1, expected_size).await {
             return Ok(());
         }
+
+        // Build list of URLs to try: primary first, then fallbacks.
+        let mut urls: Vec<String> = Vec::new();
+        urls.push(url.to_string());
+        for fallback in generate_fallback_urls(url) {
+            urls.push(fallback);
+        }
+
         let mut last_error = None;
-        for _attempt in 0..3 {
-            match self.get_bytes(url).await {
-                Ok(bytes) => {
-                    if let Some(expected) = sha1 {
-                        let actual = util::sha1_hex(&bytes);
-                        if actual != expected {
-                            last_error = Some(AppError::Sha1Mismatch {
-                                path: dest.display().to_string(),
-                                expected: expected.to_string(),
-                                actual,
-                            });
-                            continue;
+        for attempt_url in &urls {
+            for _attempt in 0..2 {
+                match self.get_bytes(attempt_url).await {
+                    Ok(bytes) => {
+                        if let Some(expected) = sha1 {
+                            let actual = util::sha1_hex(&bytes);
+                            if actual != expected {
+                                last_error = Some(AppError::Sha1Mismatch {
+                                    path: dest.display().to_string(),
+                                    expected: expected.to_string(),
+                                    actual,
+                                });
+                                continue;
+                            }
                         }
+                        let temp = temp_path(dest);
+                        tokio::fs::write(&temp, &bytes).await?;
+                        tokio::fs::rename(&temp, dest).await?;
+                        return Ok(());
                     }
-                    let temp = temp_path(dest);
-                    tokio::fs::write(&temp, &bytes).await?;
-                    tokio::fs::rename(&temp, dest).await?;
-                    return Ok(());
-                }
-                Err(error) => {
-                    last_error = Some(error);
-                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    Err(error) => {
+                        last_error = Some(error);
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    }
                 }
             }
         }
@@ -144,4 +156,18 @@ async fn file_matches(dest: &Path, sha1: Option<&str>, expected_size: Option<u64
         }
         Err(_) => false,
     }
+}
+
+/// Generates fallback download URLs when the primary mirror fails.
+/// For `libraries.minecraft.net` URLs, also tries Maven Central and other mirrors.
+fn generate_fallback_urls(url: &str) -> Vec<String> {
+    let mut fallbacks = Vec::new();
+
+    // If URL is on libraries.minecraft.net, try Maven Central and other mirrors.
+    if let Some(rest) = url.strip_prefix("https://libraries.minecraft.net/") {
+        fallbacks.push(format!("https://repo.maven.apache.org/maven2/{rest}"));
+        fallbacks.push(format!("https://libraries.minecraft.net/{rest}")); // retry once more
+    }
+
+    fallbacks
 }
