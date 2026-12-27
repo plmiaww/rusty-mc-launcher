@@ -64,6 +64,7 @@ mod tests {
             loader: "Fabric".to_string(),
             version: "1.20.4".to_string(),
             only_installed: true,
+            java_path: String::new(),
         };
         config.save(&path).unwrap();
 
