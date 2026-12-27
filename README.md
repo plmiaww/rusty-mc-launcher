@@ -28,9 +28,15 @@ Modern Minecraft launcher written in Rust with a graphical interface based on eg
 ## Installation and Building
 
 ```bash
+<<<<<<< HEAD
 # Clone the repository
 git clone https://github.com/plmiaww/rusty-mc-launcher.git
 cd rusty-mc-launcher
+=======
+# Sklonuj repozytorium
+git clone github.com/plmiaww/rusty-mc-launcher
+cd rusty-launcher
+>>>>>>> 41ad3542a30e6c35afae1a51f435f4c1e4200dac
 
 # Build in release mode
 cargo build --release
@@ -81,4 +87,8 @@ src/
 
 ## License
 
+<<<<<<< HEAD
 MIT — see [LICENSE](LICENSE).
+=======
+MIT — patrz plik [LICENSE](LICENSE).
+>>>>>>> 41ad3542a30e6c35afae1a51f435f4c1e4200dac
