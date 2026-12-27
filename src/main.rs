@@ -3,6 +3,7 @@ use rusty_launcher::{
     config::Config,
     launcher::{Loader, ProgressReporter},
     mojang::{build_command, ensure_installed, fetch_manifest, load_client_json, LaunchOptions, ManifestVersion},
+    modrinth::{search_mods, ModHit},
     util::{offline_uuid, validate_username},
     Result,
 };
@@ -14,12 +15,15 @@ const APP_TITLE: &str = "Rusty Launcher";
 const APP_VERSION: &str = "1.0.0";
 const GAME_DIR_NAME: &str = "minecraft_data";
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0, 170, 255);
-const CARD_BG: egui::Color32 = egui::Color32::from_rgb(30, 30, 38);
+const ACCENT_HOVER: egui::Color32 = egui::Color32::from_rgb(30, 190, 255);
+const CARD_BG: egui::Color32 = egui::Color32::from_rgb(28, 28, 38);
+const PANEL_BG: egui::Color32 = egui::Color32::from_rgb(22, 22, 30);
+const TEXT_MUTED: egui::Color32 = egui::Color32::from_gray(150);
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1300.0, 850.0])
+            .with_inner_size([1400.0, 850.0])
             .with_min_inner_size([1100.0, 700.0])
             .with_icon(load_icon()),
         ..Default::default()
@@ -61,27 +65,28 @@ fn load_icon() -> eframe::egui::IconData {
 
 fn dawn_visuals() -> egui::Visuals {
     let mut visuals = egui::Visuals::dark();
-    visuals.window_fill = egui::Color32::from_rgb(18, 18, 24);
-    visuals.panel_fill = egui::Color32::from_rgb(22, 22, 30);
+    visuals.window_fill = egui::Color32::from_rgb(16, 16, 22);
+    visuals.panel_fill = PANEL_BG;
     visuals.widgets.noninteractive.bg_fill = CARD_BG;
-    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(38, 38, 50);
+    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(38, 38, 52);
     visuals.widgets.active.bg_fill = ACCENT;
-    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(20, 190, 255);
+    visuals.widgets.hovered.bg_fill = ACCENT_HOVER;
     visuals.widgets.open.bg_fill = ACCENT;
     visuals.selection.bg_fill = ACCENT;
     visuals.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
     visuals.hyperlink_color = ACCENT;
     visuals.window_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(60, 60, 80));
-    visuals.window_rounding = egui::Rounding::same(14.0);
-    visuals.widgets.noninteractive.rounding = egui::Rounding::same(10.0);
-    visuals.widgets.inactive.rounding = egui::Rounding::same(10.0);
-    visuals.widgets.active.rounding = egui::Rounding::same(10.0);
-    visuals.widgets.hovered.rounding = egui::Rounding::same(10.0);
-    visuals.widgets.open.rounding = egui::Rounding::same(10.0);
+    visuals.window_rounding = egui::Rounding::same(16.0);
+    visuals.widgets.noninteractive.rounding = egui::Rounding::same(12.0);
+    visuals.widgets.inactive.rounding = egui::Rounding::same(12.0);
+    visuals.widgets.active.rounding = egui::Rounding::same(12.0);
+    visuals.widgets.hovered.rounding = egui::Rounding::same(12.0);
+    visuals.widgets.open.rounding = egui::Rounding::same(12.0);
     visuals.button_frame = false;
     visuals.faint_bg_color = egui::Color32::from_rgb(40, 40, 55);
     visuals
 }
+
 struct DownloadItem {
     name: String,
     status: String,
@@ -113,6 +118,11 @@ struct LauncherApp {
     tab: AppTab,
     downloads: Vec<DownloadItem>,
     download_logs: Vec<String>,
+    mod_search_query: String,
+    mod_results: Vec<ModHit>,
+    searching_mods: bool,
+    install_progress: f32,
+    install_status: String,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -129,9 +139,6 @@ impl Default for AppTab {
         AppTab::Play
     }
 }
-
-
-
 impl LauncherApp {
     fn new() -> Self {
         let runtime = Arc::new(Runtime::new().expect("Cannot create Tokio runtime"));
@@ -203,6 +210,11 @@ impl LauncherApp {
             tab: AppTab::default(),
             downloads: Vec::new(),
             download_logs: Vec::new(),
+            mod_search_query: String::new(),
+            mod_results: Vec::new(),
+            searching_mods: false,
+            install_progress: 0.0,
+            install_status: String::new(),
         }
     }
 
@@ -286,11 +298,13 @@ impl LauncherApp {
 
         self.installing = true;
         self.status = "Installing version...".to_string();
+        self.install_progress = 0.0;
+        self.install_status = format!("Preparing {}...", version);
         self.log(format!("Starting: version={version}, loader={:?}, nick={username}", self.loader));
 
         self.downloads.clear();
         self.download_logs.clear();
-        self.download_logs.push(format!("[{}] Downloading version {}...", chrono::Local::now().format("%H:%M:%S"), version));
+        self.download_logs.push(format!("[{}] Starting installation of {}...", chrono::Local::now().format("%H:%M:%S"), version));
 
         let task = runtime_inner.spawn(async move {
             let downloader = rusty_launcher::download::Downloader::new()?;
@@ -389,27 +403,35 @@ impl eframe::App for LauncherApp {
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                let icon = egui::RichText::new("\u{1F3AE}").size(36.0);
+                let icon = egui::RichText::new("\u{1F3AE}").size(40.0);
                 ui.label(icon);
-                ui.add_space(12.0);
+                ui.add_space(16.0);
                 ui.heading(
                     egui::RichText::new(APP_TITLE)
                         .strong()
-                        .size(28.0)
+                        .size(32.0)
                         .color(ACCENT),
                 );
-                ui.add_space(12.0);
+                ui.add_space(16.0);
                 ui.label(
                     egui::RichText::new(format!("v{APP_VERSION}"))
                         .small()
-                        .color(egui::Color32::from_gray(150)),
+                        .color(TEXT_MUTED),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(&self.status)
-                            .strong()
-                            .color(egui::Color32::from_gray(180)),
-                    );
+                    if self.installing {
+                        ui.label(
+                            egui::RichText::new(&self.status)
+                                .strong()
+                                .color(ACCENT),
+                        );
+                    } else {
+                        ui.label(
+                            egui::RichText::new(&self.status)
+                                .strong()
+                                .color(egui::Color32::from_gray(180)),
+                        );
+                    }
                 });
             });
             ui.add_space(4.0);
@@ -424,13 +446,13 @@ impl eframe::App for LauncherApp {
                     ui.label(
                         egui::RichText::new("Rusty Launcher")
                             .strong()
-                        .size(24.0)
-                        .color(ACCENT),
+                            .size(28.0)
+                            .color(ACCENT),
                     );
                     ui.label(
                         egui::RichText::new(format!("v{APP_VERSION}"))
                             .small()
-                            .color(egui::Color32::from_gray(140)),
+                            .color(TEXT_MUTED),
                     );
                 });
                 ui.add_space(24.0);
@@ -438,10 +460,9 @@ impl eframe::App for LauncherApp {
                     egui::RichText::new("NAVIGATION")
                         .small()
                         .strong()
-                        .color(egui::Color32::from_gray(120)),
+                        .color(TEXT_MUTED),
                 );
                 ui.add_space(8.0);
-
                 let tab_data = [
                     (AppTab::Play, "\u{1F3B2}", "Play"),
                     (AppTab::Downloads, "\u{2B07}", "Downloads"),
@@ -456,71 +477,71 @@ impl eframe::App for LauncherApp {
                         egui::RichText::new(format!("{icon}  {label}"))
                             .strong()
                             .color(if selected {
-                                egui::Color32::from_rgb(18, 18, 24)
+                                egui::Color32::from_rgb(16, 16, 22)
                             } else {
                                 egui::Color32::from_gray(200)
                             }),
                     )
-                    .min_size([220.0, 44.0].into())
+                    .min_size([220.0, 48.0].into())
                     .fill(if selected {
                         ACCENT
                     } else {
-                        egui::Color32::from_rgb(30, 30, 40)
+                        egui::Color32::from_rgb(30, 30, 42)
                     });
                     if ui.add(btn).clicked() {
                         self.tab = tab;
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                 }
 
                 ui.add_space(24.0);
                 ui.separator();
-                ui.add_space(12.0);
+                ui.add_space(16.0);
 
                 ui.label(
                     egui::RichText::new("VERSION")
                         .small()
                         .strong()
-                        .color(egui::Color32::from_gray(120)),
+                        .color(TEXT_MUTED),
                 );
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 if self.fetching_versions {
                     ui.label(
                         egui::RichText::new("Fetching...")
-                            .color(egui::Color32::from_gray(150)),
+                            .color(TEXT_MUTED),
                     );
                 } else {
                     let sel = &self.version_list[self.selected_version_idx];
                     ui.label(
                         egui::RichText::new(sel)
                             .strong()
-                        .color(ACCENT)
-                        .size(18.0),
+                            .color(ACCENT)
+                            .size(20.0),
                     );
                 }
 
-                ui.add_space(12.0);
+                ui.add_space(16.0);
                 ui.label(
                     egui::RichText::new("LOADER")
                         .small()
                         .strong()
-                        .color(egui::Color32::from_gray(120)),
+                        .color(TEXT_MUTED),
                 );
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.label(
                     egui::RichText::new(format!("{:?}", self.loader))
                         .strong()
-                        .color(egui::Color32::from_gray(200)),
+                        .color(egui::Color32::from_gray(210)),
                 );
 
-                ui.add_space(12.0);
+                ui.add_space(16.0);
                 ui.label(
                     egui::RichText::new("JAVA")
                         .small()
                         .strong()
-                        .color(egui::Color32::from_gray(120)),
+                        .color(TEXT_MUTED),
                 );
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 let java_display = if self.java_path.is_empty() {
                     "Not detected".to_string()
                 } else {
@@ -529,14 +550,14 @@ impl eframe::App for LauncherApp {
                 ui.label(
                     egui::RichText::new(java_display)
                         .small()
-                        .color(egui::Color32::from_gray(160)),
+                        .color(TEXT_MUTED),
                 );
 
                 ui.add_space(16.0);
                 ui.label(
                     egui::RichText::new(&self.java_status)
                         .small()
-                        .color(egui::Color32::from_gray(140)),
+                        .color(TEXT_MUTED),
                 );
             });
 
@@ -557,7 +578,7 @@ impl eframe::App for LauncherApp {
                 ui.label(
                     egui::RichText::new("Game dir: ")
                         .small()
-                        .color(egui::Color32::from_gray(120)),
+                        .color(TEXT_MUTED),
                 );
                 ui.label(
                     egui::RichText::new(self.game_dir.display().to_string())
@@ -583,68 +604,71 @@ impl eframe::App for LauncherApp {
     }
 }
 
-
 impl LauncherApp {
     fn render_play_tab(&mut self, ui: &mut egui::Ui) {
-        ui.heading(egui::RichText::new("Play Minecraft").strong().size(32.0).color(ACCENT));
+        ui.heading(egui::RichText::new("Play Minecraft").strong().size(36.0).color(ACCENT));
         ui.add_space(24.0);
 
-        egui::Grid::new("play_grid").spacing([24.0, 16.0]).show(ui, |ui| {
-            ui.label(egui::RichText::new("Player name:").strong().size(16.0));
-            ui.text_edit_singleline(&mut self.config.username);
-            if self.config.username.is_empty() || self.config.username.contains(char::is_whitespace) {
-                ui.label(egui::RichText::new("Invalid (no spaces)").small().color(egui::Color32::from_rgb(255, 80, 80)));
-            }
-            ui.end_row();
+        ui.group(|ui| {
+            ui.set_min_width(500.0);
+            ui.vertical(|ui| {
+                ui.spacing();
+                ui.label(egui::RichText::new("Player name:").strong().size(16.0));
+                ui.text_edit_singleline(&mut self.config.username);
+                if self.config.username.is_empty() || self.config.username.contains(char::is_whitespace) {
+                    ui.label(egui::RichText::new("Invalid (no spaces)").small().color(egui::Color32::from_rgb(255, 80, 80)));
+                }
+                ui.add_space(16.0);
 
-            ui.label(egui::RichText::new("Loader:").strong().size(16.0));
-            egui::ComboBox::from_id_salt("loader_select")
-                .selected_text(format!("{:?}", self.loader))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.loader, Loader::Vanilla, "Vanilla");
-                    ui.selectable_value(&mut self.loader, Loader::Fabric, "Fabric");
-                    ui.selectable_value(&mut self.loader, Loader::Forge, "Forge");
-                });
-            ui.end_row();
-
-            ui.label(egui::RichText::new("Version:").strong().size(16.0));
-            if self.fetching_versions {
-                ui.label("Fetching...");
-            } else {
-                egui::ComboBox::from_id_salt("version_select")
-                    .selected_text(&self.version_list[self.selected_version_idx])
+                ui.label(egui::RichText::new("Loader:").strong().size(16.0));
+                egui::ComboBox::from_id_salt("loader_select")
+                    .selected_text(format!("{:?}", self.loader))
                     .show_ui(ui, |ui| {
-                        for (i, v) in self.version_list.iter().enumerate() {
-                            ui.selectable_value(&mut self.selected_version_idx, i, v);
-                        }
+                        ui.selectable_value(&mut self.loader, Loader::Vanilla, "Vanilla");
+                        ui.selectable_value(&mut self.loader, Loader::Fabric, "Fabric");
+                        ui.selectable_value(&mut self.loader, Loader::Forge, "Forge");
                     });
-            }
-            ui.end_row();
+                ui.add_space(16.0);
 
-            ui.label(egui::RichText::new("RAM (GB):").strong().size(16.0));
-            ui.add(egui::Slider::new(&mut self.ram_gb, 1..=12));
-            ui.end_row();
+                ui.label(egui::RichText::new("Version:").strong().size(16.0));
+                if self.fetching_versions {
+                    ui.label("Fetching...");
+                } else {
+                    egui::ComboBox::from_id_salt("version_select")
+                        .selected_text(&self.version_list[self.selected_version_idx])
+                        .show_ui(ui, |ui| {
+                            for (i, v) in self.version_list.iter().enumerate() {
+                                ui.selectable_value(&mut self.selected_version_idx, i, v);
+                            }
+                        });
+                }
+                ui.add_space(16.0);
 
-            ui.label(egui::RichText::new("Java path:").strong().size(16.0));
-            ui.horizontal(|ui| {
-                ui.text_edit_singleline(&mut self.java_path);
-                let browse_btn = egui::Button::new("Browse");
-                if ui.add(browse_btn.min_size([80.0, 32.0].into())).clicked() {
-                    if let Some(path) = rfd::FileDialog::new().pick_file() {
-                        self.java_path = path.display().to_string();
+                ui.label(egui::RichText::new("RAM (GB):").strong().size(16.0));
+                ui.add(egui::Slider::new(&mut self.ram_gb, 1..=12));
+                ui.add_space(16.0);
+
+                ui.label(egui::RichText::new("Java path:").strong().size(16.0));
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut self.java_path);
+                    let browse_btn = egui::Button::new("Browse");
+                    if ui.add(browse_btn.min_size([80.0, 32.0].into())).clicked() {
+                        if let Some(path) = rfd::FileDialog::new().pick_file() {
+                            self.java_path = path.display().to_string();
+                        }
                     }
-                }
-                let detect_btn = egui::Button::new("Detect");
-                if ui.add(detect_btn.min_size([80.0, 32.0].into())).clicked() {
-                    self.java_path = detect_java().unwrap_or_default();
-                    self.java_status = if self.java_path.is_empty() {
-                        "Java not found".to_string()
-                    } else {
-                        format!("Java: {}", self.java_path)
-                    };
-                }
+                    let detect_btn = egui::Button::new("Detect");
+                    if ui.add(detect_btn.min_size([80.0, 32.0].into())).clicked() {
+                        self.java_path = detect_java().unwrap_or_default();
+                        self.java_status = if self.java_path.is_empty() {
+                            "Java not found".to_string()
+                        } else {
+                            format!("Java: {}", self.java_path)
+                        };
+                    }
+                });
+                ui.spacing();
             });
-            ui.end_row();
         });
 
         ui.add_space(24.0);
@@ -660,119 +684,242 @@ impl LauncherApp {
         } else {
             "PLAY"
         };
-        let btn = egui::Button::new(egui::RichText::new(btn_label).strong().size(20.0))
-            .min_size([200.0, 56.0].into())
+        let btn = egui::Button::new(egui::RichText::new(btn_label).strong().size(22.0))
+            .min_size([220.0, 60.0].into())
             .fill(ACCENT);
         if ui.add_enabled(!self.installing, btn).clicked() {
             self.start_install_and_launch();
         }
 
-        ui.add_space(16.0);
+        ui.add_space(20.0);
 
-        {
-            let rep = self.progress.lock().unwrap();
-            let (current, max) = rep.get_progress();
-            if max > 0 {
-                let progress = current as f32 / max as f32;
-                ui.add(egui::ProgressBar::new(progress).text(format!("{current}/{max}")).desired_height(24.0));
-            } else if !self.status.is_empty() {
-                ui.label(egui::RichText::new(&self.status).small().color(egui::Color32::from_gray(160)));
-            }
+        if self.installing {
+            ui.label(
+                egui::RichText::new(&self.install_status)
+                    .strong()
+                    .color(ACCENT),
+            );
+            ui.add(egui::ProgressBar::new(self.install_progress)
+                .desired_height(20.0)
+                .show_percentage());
+        } else if !self.status.is_empty() {
+            ui.label(
+                egui::RichText::new(&self.status)
+                    .small()
+                    .color(TEXT_MUTED),
+            );
         }
     }
 
     fn render_downloads_tab(&mut self, ui: &mut egui::Ui) {
-        ui.heading(egui::RichText::new("Downloads").strong().size(32.0).color(ACCENT));
+        ui.heading(egui::RichText::new("Downloads").strong().size(36.0).color(ACCENT));
         ui.add_space(24.0);
 
-        ui.label(egui::RichText::new("Download history:").strong().size(16.0));
-        ui.add_space(12.0);
-
-        egui::ScrollArea::vertical()
-            .max_height(400.0)
-            .show(ui, |ui| {
-                for log_entry in &self.download_logs {
-                    ui.label(log_entry);
-                }
-                if self.download_logs.is_empty() {
-                    ui.label("No downloads yet.");
-                }
+        ui.group(|ui| {
+            ui.set_min_width(500.0);
+            ui.vertical(|ui| {
+                ui.spacing();
+                ui.label(egui::RichText::new("Download history:").strong().size(16.0));
+                ui.add_space(12.0);
+                egui::ScrollArea::vertical()
+                    .max_height(400.0)
+                    .show(ui, |ui| {
+                        for log_entry in &self.download_logs {
+                            ui.label(log_entry);
+                        }
+                        if self.download_logs.is_empty() {
+                            ui.label("No downloads yet.");
+                        }
+                    });
+                ui.spacing();
             });
+        });
     }
 
     fn render_mods_tab(&mut self, ui: &mut egui::Ui) {
-        ui.heading(egui::RichText::new("Mods (Modrinth)").strong().size(32.0).color(ACCENT));
+        ui.heading(egui::RichText::new("Mods (Modrinth)").strong().size(36.0).color(ACCENT));
         ui.add_space(24.0);
-        ui.label("Modrinth integration coming soon.");
-        ui.label("This tab will allow browsing and installing mods from Modrinth.");
+
+        ui.group(|ui| {
+            ui.set_min_width(500.0);
+            ui.vertical(|ui| {
+                ui.spacing();
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Search:").strong().size(16.0));
+                    ui.add_space(8.0);
+                    let search_edit = egui::TextEdit::singleline(&mut self.mod_search_query)
+                        .hint_text("Search mods on Modrinth...");
+                    let response = ui.add(search_edit);
+                    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        // Fire-and-forget mod search (results logged to console)
+                        let query = self.mod_search_query.clone();
+                        let runtime = Arc::clone(&self.runtime);
+                        let _handle = runtime.spawn(async move {
+                            let downloader = match rusty_launcher::download::Downloader::new() {
+                                Ok(d) => d,
+                                Err(e) => {
+                                    eprintln!("Downloader error: {e}");
+                                    return;
+                                }
+                            };
+                            match search_mods(&downloader, &query, 10).await {
+                                Ok(mods) => {
+                                    eprintln!("Found {} mods", mods.len());
+                                    for m in &mods {
+                                        eprintln!("  - {} ({})", m.title, m.slug);
+                                    }
+                                }
+                                Err(e) => {
+                                    eprintln!("Mod search error: {e}");
+                                }
+                            }
+                        });
+                    }
+                    if self.searching_mods {
+                        ui.add(egui::Spinner::new().size(16.0));
+                    }
+                });
+                ui.add_space(12.0);
+                egui::ScrollArea::vertical()
+                    .max_height(350.0)
+                    .show(ui, |ui| {
+                        if self.mod_results.is_empty() {
+                            ui.label("No mods found. Search for mods above.");
+                        } else {
+                            for mod_hit in &self.mod_results {
+                                let title = mod_hit.title.clone();
+                                ui.group(|ui| {
+                                    ui.set_min_width(450.0);
+                                    ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(&mod_hit.title)
+                                                    .strong()
+                                                    .size(16.0),
+                                            );
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if mod_hit.downloads > 0 {
+                                                    ui.label(
+                                                        egui::RichText::new(format!("{} downloads", mod_hit.downloads))
+                                                            .small()
+                                                            .color(TEXT_MUTED),
+                                                    );
+                                                }
+                                            });
+                                        });
+                                        if let Some(desc) = &mod_hit.description {
+                                            ui.label(
+                                                egui::RichText::new(desc)
+                                                    .small()
+                                                    .color(TEXT_MUTED),
+                                            );
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            let loaders: String = mod_hit.loaders.iter()
+                                                .cloned()
+                                                .collect::<Vec<_>>()
+                                                .join(", ");
+                                            ui.label(
+                                                egui::RichText::new(format!("Loaders: {}", loaders))
+                                                    .small()
+                                                    .color(egui::Color32::from_gray(150)),
+                                            );
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                let install_btn = egui::Button::new("Install");
+                                                if ui.add(install_btn).clicked() {
+                                                    eprintln!("Installing mod: {title}");
+                                                }
+                                            });
+                                        });
+                                    });
+                                });
+                                ui.add_space(8.0);
+                            }
+                        }
+                    });
+                ui.spacing();
+            });
+        });
     }
 
     fn render_settings_tab(&mut self, ui: &mut egui::Ui) {
-        ui.heading(egui::RichText::new("Settings").strong().size(32.0).color(ACCENT));
+        ui.heading(egui::RichText::new("Settings").strong().size(36.0).color(ACCENT));
         ui.add_space(24.0);
 
-        ui.collapsing("Game directory", |ui| {
-            ui.label(format!("Path: {}", self.game_dir.display()));
-            ui.horizontal(|ui| {
-                if ui.button("Open folder").clicked() {
-                    let _ = open::that(&self.game_dir);
-                }
-                if ui.button("Change").clicked() {
-                    if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                        self.game_dir = path;
-                    }
-                }
+        ui.group(|ui| {
+            ui.set_min_width(500.0);
+            ui.vertical(|ui| {
+                ui.spacing();
+                ui.collapsing("Game directory", |ui| {
+                    ui.label(format!("Path: {}", self.game_dir.display()));
+                    ui.horizontal(|ui| {
+                        if ui.button("Open folder").clicked() {
+                            let _ = open::that(&self.game_dir);
+                        }
+                        if ui.button("Change").clicked() {
+                            if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                                self.game_dir = path;
+                            }
+                        }
+                    });
+                });
+                ui.add_space(16.0);
+                ui.collapsing("Java", |ui| {
+                    ui.label(format!("Current: {}", if self.java_path.is_empty() { "Not set (using java)" } else { &self.java_path }));
+                    ui.horizontal(|ui| {
+                        if ui.button("Auto-detect").clicked() {
+                            self.java_path = detect_java().unwrap_or_default();
+                            self.java_status = if self.java_path.is_empty() {
+                                "Java not found".to_string()
+                            } else {
+                                format!("Java: {}", self.java_path)
+                            };
+                        }
+                        if ui.button("Download Java 17").clicked() {
+                            self.log("Java download feature coming soon".to_string());
+                        }
+                    });
+                });
+                ui.add_space(16.0);
+                ui.collapsing("Appearance", |ui| {
+                    ui.label("Theme: Dark (Dawn style)");
+                    ui.checkbox(&mut self.show_only_installed, "Show only installed versions");
+                });
+                ui.spacing();
             });
-        });
-
-        ui.add_space(12.0);
-        ui.collapsing("Java", |ui| {
-            ui.label(format!("Current: {}", if self.java_path.is_empty() { "Not set (using 'java')" } else { &self.java_path }));
-            ui.horizontal(|ui| {
-                if ui.button("Auto-detect").clicked() {
-                    self.java_path = detect_java().unwrap_or_default();
-                    self.java_status = if self.java_path.is_empty() {
-                        "Java not found".to_string()
-                    } else {
-                        format!("Java: {}", self.java_path)
-                    };
-                }
-                if ui.button("Download Java 17").clicked() {
-                    // Java download feature coming soon
-                }
-            });
-        });
-
-        ui.add_space(12.0);
-        ui.collapsing("Appearance", |ui| {
-            ui.label("Theme: Dark (Dawn style)");
-            ui.checkbox(&mut self.show_only_installed, "Show only installed versions");
         });
     }
 
     fn render_console_tab(&mut self, ui: &mut egui::Ui) {
-        ui.heading(egui::RichText::new("Console / Logs").strong().size(32.0).color(ACCENT));
-        ui.add_space(16.0);
+        ui.heading(egui::RichText::new("Console / Logs").strong().size(36.0).color(ACCENT));
+        ui.add_space(24.0);
 
-        egui::ScrollArea::vertical()
-            .max_height(400.0)
-            .show(ui, |ui| {
-                for log_entry in &self.logs {
-                    let color = if log_entry.contains("Error") || log_entry.contains("error") {
-                        egui::Color32::from_rgb(255, 80, 80)
-                    } else if log_entry.contains("Launch") || log_entry.contains("launch") {
-                        egui::Color32::from_rgb(0, 170, 255)
-                    } else {
-                        egui::Color32::from_gray(200)
-                    };
-                    ui.colored_label(color, log_entry);
+        ui.group(|ui| {
+            ui.set_min_width(500.0);
+            ui.vertical(|ui| {
+                ui.spacing();
+                egui::ScrollArea::vertical()
+                    .max_height(400.0)
+                    .show(ui, |ui| {
+                        for log_entry in &self.logs {
+                            let color = if log_entry.contains("Error") || log_entry.contains("error") {
+                                egui::Color32::from_rgb(255, 80, 80)
+                            } else if log_entry.contains("Launch") || log_entry.contains("launch") {
+                                egui::Color32::from_rgb(0, 170, 255)
+                            } else {
+                                egui::Color32::from_gray(200)
+                            };
+                            ui.colored_label(color, log_entry);
+                        }
+                    });
+                ui.add_space(12.0);
+                if ui.button("Clear logs").clicked() {
+                    self.logs.clear();
                 }
+                ui.spacing();
             });
-
-        ui.add_space(8.0);
-        if ui.button("Clear logs").clicked() {
-            self.logs.clear();
-        }
+        });
     }
 }
 
@@ -810,4 +957,3 @@ fn detect_java() -> Option<String> {
 
     None
 }
-
